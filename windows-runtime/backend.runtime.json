@@ -1,0 +1,10 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "app_env": "desktop_embedded",
+  "database_url": "sqlite:///./runtime-data/app.db",
+  "local_storage_dir": "./runtime-data/storage",
+  "task_always_eager": true,
+  "enable_dev_auth_routes": false,
+  "cors_origins": "http://localhost:3000,tauri://localhost,http://tauri.localhost"
+}

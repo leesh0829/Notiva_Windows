@@ -1,0 +1,38 @@
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.iml
+
+# Node / web
+apps-web/node_modules/
+apps-web/dist/
+apps-web/.next/
+apps-web/.turbo/
+apps-web/*.tsbuildinfo
+
+# Tauri / Rust
+apps-web/src-tauri/target/
+
+# Python / backend runtime
+backend/.venv/
+backend/__pycache__/
+backend/.pytest_cache/
+backend/.mypy_cache/
+backend/.ruff_cache/
+backend/.env
+backend/app.db
+
+windows-runtime/.venv/
+windows-runtime/__pycache__/
+
+# Logs / temp
+*.log
+tmp/
+temp/
+
+# Root stray install artifact
+/package-lock.json
+
+backend/.local_s3/
