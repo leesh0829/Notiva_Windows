@@ -15,3 +15,26 @@ export function beginRuntimeRequest() {
   blockers.set(key, "진행 중인 요청이 끝난 뒤 업데이트해 주세요.");
   return () => { blockers.delete(key); };
 }
+
+/** The UI and tests share this exact installer admission/failure sequence. */
+export async function runPreparedUpdate(operations: {
+  download: () => Promise<void>;
+  reserve: () => () => void;
+  onReserved: () => void;
+  prepare: () => Promise<void>;
+  install: () => Promise<void>;
+  recover: () => Promise<void>;
+}) {
+  await operations.download();
+  const release = operations.reserve();
+  let preparationAttempted = false;
+  try {
+    operations.onReserved();
+    preparationAttempted = true;
+    await operations.prepare();
+    await operations.install();
+  } catch (error) {
+    if (preparationAttempted) await operations.recover();
+    throw error;
+  } finally { release(); }
+}

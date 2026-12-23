@@ -1,3 +1,4 @@
+import { runPreparedUpdate } from "@/lib/update-admission-core";
 import { reserveUpdate } from "@/lib/update-admission";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -53,26 +54,30 @@ export function UpdateNotice() {
     const update = available.current;
     if (!update || busy || !window.confirm("녹음·분석과 편집을 마친 뒤 업데이트해 주세요. 다운로드 후 Windows 설치 화면을 열까요?")) return;
     setBusy(true); setMessage("서명된 업데이트를 다운로드하고 있습니다…");
-    let release: (() => void) | undefined;
-    let prepared = false;
+    let recovery = "";
     try {
-      await update.download(undefined, { timeout: 10 * 60 * 1000 });
-      release = reserveUpdate();
-      setPreparing(true);
-      prepared = true;
-      await invoke("prepare_embedded_runtime_update");
-      setMessage("Windows 설치 화면에서 진행해 주세요. 취소 후 앱이 닫히면 다시 실행해 주세요.");
-      await update.install({ restartAfterInstall: true });
-      await relaunch();
+      await runPreparedUpdate({
+        download: () => update.download(undefined, { timeout: 10 * 60 * 1000 }),
+        reserve: reserveUpdate,
+        onReserved: () => setPreparing(true),
+        prepare: () => invoke<void>("prepare_embedded_runtime_update"),
+        install: async () => {
+          setMessage("Windows 설치 화면에서 진행해 주세요. 취소 후 앱이 닫히면 다시 실행해 주세요.");
+          await update.install({ restartAfterInstall: true });
+          await relaunch();
+        },
+        recover: async () => {
+          try {
+            recovery = await invoke<string>("recover_embedded_runtime_update");
+            const status = await invoke<string>("embedded_runtime_status");
+            setRecovering(status === "recovering" || status === "starting");
+          } catch { recovery = "백엔드 복구 상태를 확인하지 못했습니다. 진행 중인 작업이 끝난 뒤 앱을 다시 열어 주세요."; }
+        },
+      });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      let recovery = "";
-      if (prepared) {
-        try { recovery = await invoke<string>("recover_embedded_runtime_update"); const status = await invoke<string>("embedded_runtime_status"); setRecovering(status === "recovering" || status === "starting"); }
-        catch { recovery = "백엔드 복구 상태를 확인하지 못했습니다. 진행 중인 작업이 끝난 뒤 앱을 다시 열어 주세요."; }
-      }
       setMessage(`${detail} ${recovery}`);
-    } finally { release?.(); setPreparing(false); setBusy(false); }
+    } finally { setPreparing(false); setBusy(false); }
 
   }
   if (!isTauri()) return null;

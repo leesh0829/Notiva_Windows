@@ -233,6 +233,33 @@ impl BackendOwner {
     self.child = Some(child); self.external = false;
     Ok(())
   }
+  fn begin_preparation(&mut self) -> Result<(), String> {
+      if !self.installed || self.external { return Err("설치된 Notiva의 관리 백엔드에서만 업데이트할 수 있습니다. 외부 백엔드를 정상 종료하고 설치 앱을 열어 주세요.".into()); }
+      if self.reserved || self.recovering { return Err("백엔드 종료 또는 복구 중입니다. 잠시 기다려 주세요.".into()); }
+      if !self.ready.is_file() || self.child.is_none() { return Err("백엔드가 준비되지 않았습니다. 앱을 다시 열어 주세요.".into()); }
+      self.reserved = true;
+      if let Some(child) = self.child.as_mut() { child.stdin.take(); }
+    Ok(())
+  }
+  fn poll_preparation(&mut self, deadline: std::time::Instant) -> Result<bool, String> {
+        if let Some(status) = self.observe_exit()? {
+          if status.success() { return Ok(true); }
+          self.reserved = false; self.recovering = true; self.recovery_started = false;
+          return Err("백엔드가 정상 종료되지 않아 설치를 중단했습니다. 복구 중입니다.".into());
+        }
+        if std::time::Instant::now() >= deadline {
+          self.reserved = false; self.recovering = true; self.recovery_started = false;
+          return Err("진행 중인 작업이 종료되기를 기다리고 있습니다. 설치하지 않았으며 작업 완료 후 백엔드를 복구합니다.".into());
+        }
+    Ok(false)
+  }
+  fn request_recovery(&mut self) -> Result<String, String> {
+    if !self.reserved && !self.recovering { return Ok("기존 백엔드를 계속 사용합니다.".into()); }
+    self.reserved = false;
+    if !self.recovering { self.recovering = true; self.recovery_started = false; }
+    // The supervisor consumes exit status, including failed replacement startup.
+    Ok("작업 종료 후 백엔드를 복구합니다. 준비될 때까지 잠시 기다려 주세요. 설치 화면을 취소한 뒤 앱이 닫혔다면 다시 실행해 주세요.".into())
+  }
   fn recover_tick(&mut self) {
     if !self.recovering { return; }
     match self.observe_exit() {
@@ -255,34 +282,21 @@ impl BackendOwner {
 }
 
 #[cfg(target_os = "windows")]
+fn prepare_owned_backend(owner: &Owner, timeout: Duration) -> Result<(), String> {
+  owner.lock().map_err(|e| e.to_string())?.begin_preparation()?;
+  let deadline = std::time::Instant::now() + timeout;
+  loop {
+    if owner.lock().map_err(|e| e.to_string())?.poll_preparation(deadline)? { return Ok(()); }
+    std::thread::sleep(Duration::from_millis(100));
+  }
+}
+
+#[cfg(target_os = "windows")]
 #[tauri::command]
 async fn prepare_embedded_runtime_update(app: tauri::AppHandle) -> Result<(), String> {
   let owner = app.state::<Owner>().inner().clone();
   tauri::async_runtime::spawn_blocking(move || {
-    {
-      let mut state = owner.lock().map_err(|e| e.to_string())?;
-      if !state.installed || state.external { return Err("설치된 Notiva의 관리 백엔드에서만 업데이트할 수 있습니다. 외부 백엔드를 정상 종료하고 설치 앱을 열어 주세요.".into()); }
-      if state.reserved || state.recovering { return Err("백엔드 종료 또는 복구 중입니다. 잠시 기다려 주세요.".into()); }
-      if !state.ready.is_file() || state.child.is_none() { return Err("백엔드가 준비되지 않았습니다. 앱을 다시 열어 주세요.".into()); }
-      state.reserved = true;
-      if let Some(child) = state.child.as_mut() { child.stdin.take(); }
-    }
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-      {
-        let mut state = owner.lock().map_err(|e| e.to_string())?;
-        if let Some(status) = state.observe_exit()? {
-          if status.success() { return Ok(()); }
-          state.reserved = false; state.recovering = true; state.recovery_started = false;
-          return Err("백엔드가 정상 종료되지 않아 설치를 중단했습니다. 복구 중입니다.".into());
-        }
-        if std::time::Instant::now() >= deadline {
-          state.reserved = false; state.recovering = true; state.recovery_started = false;
-          return Err("진행 중인 작업이 종료되기를 기다리고 있습니다. 설치하지 않았으며 작업 완료 후 백엔드를 복구합니다.".into());
-        }
-      }
-      std::thread::sleep(Duration::from_millis(100));
-    }
+    prepare_owned_backend(&owner, Duration::from_secs(30))
   }).await.map_err(|e| e.to_string())?
 }
 
@@ -291,11 +305,7 @@ async fn prepare_embedded_runtime_update(app: tauri::AppHandle) -> Result<(), St
 fn recover_embedded_runtime_update(app: tauri::AppHandle) -> Result<String, String> {
   let owner = app.state::<Owner>();
   let mut state = owner.lock().map_err(|e| e.to_string())?;
-  if !state.reserved && !state.recovering { return Ok("기존 백엔드를 계속 사용합니다.".into()); }
-  state.reserved = false;
-  if !state.recovering { state.recovering = true; state.recovery_started = false; }
-  state.observe_exit()?;
-  Ok("작업 종료 후 백엔드를 복구합니다. 준비될 때까지 잠시 기다려 주세요. 설치 화면을 취소한 뒤 앱이 닫혔다면 다시 실행해 주세요.".into())
+  state.request_recovery()
 }
 
 #[cfg(target_os = "windows")]
@@ -439,6 +449,123 @@ mod lifecycle_tests {
     assert!(owner.observe_exit().unwrap().is_some()); assert!(owner.child.is_none());
     assert!(root.join("runtime-data/app.db").is_file());
     fs::remove_dir_all(root).unwrap();
+  }
+  struct PreparationFixture { root: PathBuf, gate: PathBuf, owner: Owner }
+  impl PreparationFixture {
+    fn new(exit_code: i32) -> Self {
+      let root = temporary("preparation");
+      let gate = root.join("drain-complete"); let ready = root.join("ready");
+      let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+      let port = listener.local_addr().unwrap().port(); drop(listener);
+      let config = root.join("backend.runtime.json");
+      fs::write(&config, serde_json::json!({"port":port,"task_always_eager":true,"database_url":"sqlite:///./runtime-data/app.db","local_storage_dir":"./runtime-data/storage"}).to_string()).unwrap();
+      let runtime = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.build/windows-runtime").canonicalize().unwrap();
+      let script = "import os,sys,time; from pathlib import Path; Path(sys.argv[1]).write_text(str(os.getpid())); sys.stdin.buffer.read(); exec('while not Path(sys.argv[2]).exists(): time.sleep(.01)'); sys.exit(int(sys.argv[3]))";
+      let child = Command::new(runtime.join(".venv/Scripts/python.exe")).arg("-c").arg(script)
+        .arg(&ready).arg(&gate).arg(exit_code.to_string()).stdin(std::process::Stdio::piped()).spawn().unwrap();
+      let owner: Owner = std::sync::Arc::new(std::sync::Mutex::new(BackendOwner { child: Some(child), runtime, config, ready: ready.clone(), installed: true, ..Default::default() }));
+      let fixture = Self { root, gate, owner };
+      let deadline = std::time::Instant::now() + Duration::from_secs(20);
+      while !ready.exists() {
+        assert!(std::time::Instant::now() < deadline, "synthetic owned child readiness timeout");
+        std::thread::sleep(Duration::from_millis(10));
+      }
+      fixture
+    }
+    fn finish_drain(&self) { fs::write(&self.gate, "finished").unwrap(); }
+    fn recover_until_complete(&self) {
+      let deadline = std::time::Instant::now() + Duration::from_secs(30);
+      loop {
+        let mut state = self.owner.lock().unwrap();
+        state.recover_tick();
+        if !state.recovering { return; }
+        assert!(std::time::Instant::now() < deadline, "recovery timeout: {}", state.error);
+        drop(state); std::thread::sleep(Duration::from_millis(25));
+      }
+    }
+  }
+  impl Drop for PreparationFixture {
+    fn drop(&mut self) {
+      let _ = fs::write(&self.gate, "finished");
+      {
+        let mut state = self.owner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.recovering = false;
+        if let Some(child) = state.child.as_mut() { child.stdin.take(); let _ = child.wait(); }
+      }
+      let _ = fs::remove_dir_all(&self.root);
+    }
+  }
+  #[test]
+  fn production_preparation_timeout_retains_child_until_confirmed_exit_then_recovers_once() {
+    let fixture = PreparationFixture::new(0);
+    let old_pid = fixture.owner.lock().unwrap().child.as_ref().unwrap().id();
+    assert!(prepare_owned_backend(&fixture.owner, Duration::from_millis(1)).is_err());
+    {
+      let mut state = fixture.owner.lock().unwrap();
+      assert!(!state.reserved); assert!(state.recovering); assert!(!state.recovery_started);
+      for _ in 0..3 {
+        state.request_recovery().unwrap(); state.recover_tick();
+        assert_eq!(state.child.as_ref().unwrap().id(), old_pid);
+        assert!(state.recovering); assert!(!state.recovery_started);
+        assert!(state.start().is_err());
+      }
+    }
+    assert!(prepare_owned_backend(&fixture.owner, Duration::ZERO).is_err());
+    fixture.finish_drain(); fixture.recover_until_complete();
+    let mut state = fixture.owner.lock().unwrap();
+    assert!(state.error.is_empty()); assert!(!state.reserved);
+    let replacement = state.child.as_ref().unwrap().id(); assert_ne!(replacement, old_pid);
+    for _ in 0..3 { state.request_recovery().unwrap(); state.recover_tick(); }
+    assert_eq!(state.child.as_ref().unwrap().id(), replacement); assert!(!state.recovering);
+  }
+  #[test]
+  fn production_preparation_success_keeps_reservation_until_idempotent_recovery() {
+    let fixture = PreparationFixture::new(0); fixture.finish_drain();
+    prepare_owned_backend(&fixture.owner, Duration::from_secs(10)).unwrap();
+    {
+      let mut state = fixture.owner.lock().unwrap();
+      assert!(state.reserved); assert!(state.child.is_none()); assert!(!state.recovering);
+      assert!(state.begin_preparation().is_err());
+      state.request_recovery().unwrap(); state.request_recovery().unwrap();
+      assert!(!state.reserved); assert!(state.recovering);
+    }
+    fixture.recover_until_complete();
+    assert!(fixture.owner.lock().unwrap().error.is_empty());
+  }
+  #[test]
+  fn production_preparation_refuses_development_external_busy_and_unready_without_closing_pipe() {
+    let fixture = PreparationFixture::new(0);
+    for refusal in ["development", "external", "reserved", "recovering", "unready"] {
+      {
+        let mut state = fixture.owner.lock().unwrap();
+        state.installed = refusal != "development"; state.external = refusal == "external";
+        state.reserved = refusal == "reserved"; state.recovering = refusal == "recovering";
+        if refusal == "unready" { fs::remove_file(&state.ready).unwrap(); }
+      }
+      assert!(prepare_owned_backend(&fixture.owner, Duration::ZERO).is_err(), "{refusal}");
+      let state = fixture.owner.lock().unwrap();
+      assert!(state.child.as_ref().unwrap().stdin.is_some());
+    }
+  }
+  #[test]
+  fn production_preparation_rejects_unsuccessful_exit_and_failed_replacement_readiness() {
+    let fixture = PreparationFixture::new(7); fixture.finish_drain();
+    assert!(prepare_owned_backend(&fixture.owner, Duration::from_secs(10)).is_err());
+    {
+      let mut state = fixture.owner.lock().unwrap();
+      assert!(state.child.is_none()); assert!(!state.reserved); assert!(state.recovering);
+      // The actual launcher refuses non-eager managed jobs before publishing readiness.
+      let mut config = load_runtime_payload(&state.config).unwrap();
+      config["task_always_eager"] = serde_json::Value::Bool(false);
+      write_runtime_payload(&state.config, &config).unwrap();
+      state.recover_tick(); assert!(state.recovery_started); assert!(state.child.is_some());
+      assert!(!state.child.as_mut().unwrap().wait().unwrap().success());
+      // Repeated recovery must not swallow the failed replacement's exit status.
+      state.request_recovery().unwrap(); state.request_recovery().unwrap();
+      state.recover_tick();
+      assert!(!state.recovering); assert!(state.child.is_none()); assert!(!state.error.is_empty());
+      state.recover_tick(); assert!(state.child.is_none());
+    }
   }
   #[test]
   fn missing_config_never_selects_a_new_database() {
