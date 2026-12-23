@@ -1,4 +1,5 @@
-﻿"use client";
+import { useUpdateBlocker } from "@/lib/update-admission";
+"use client";
 
 import { useEffect, useRef, useState } from "react";
 
@@ -12,6 +13,8 @@ export function UploadRecorder({ onFileReady }: Props) {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const [recording, setRecording] = useState(false);
+  const [starting, setStarting] = useState(false);
+  useUpdateBlocker(recording || starting, "녹음을 중지하고 업로드를 마친 뒤 업데이트해 주세요.");
   const [paused, setPaused] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,6 +26,7 @@ export function UploadRecorder({ onFileReady }: Props) {
 
   async function startRecording() {
     try {
+      setStarting(true);
       setError(null);
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const preferredMimeTypes = [
@@ -77,7 +81,7 @@ export function UploadRecorder({ onFileReady }: Props) {
       mediaRecorderRef.current = recorder;
     } catch (err) {
       setError(err instanceof Error ? err.message : "녹음을 시작할 수 없습니다.");
-    }
+    } finally { setStarting(false); }
   }
 
   function pauseRecording() {

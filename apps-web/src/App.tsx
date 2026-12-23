@@ -1,4 +1,5 @@
 import { Route, Routes } from "react-router-dom";
+import { UpdateNotice } from "@/src/UpdateNotice";
 
 import DashboardPage from "@/app/dashboard/page";
 import { AppShell } from "@/app/layout";
@@ -11,6 +12,7 @@ import SettingsPage from "@/app/settings/page";
 export default function App() {
   return (
     <AppShell>
+      <UpdateNotice />
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/settings" element={<SettingsPage />} />
