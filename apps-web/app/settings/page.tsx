@@ -1,3 +1,4 @@
+import { useUpdateBlocker } from "@/lib/update-admission";
 "use client";
 
 import { useEffect, useState } from "react";
@@ -20,6 +21,8 @@ export default function SettingsPage() {
   const [openAiApiKey, setOpenAiApiKey] = useState("");
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  useUpdateBlocker(dirty || isSaving, "설정을 저장한 뒤 업데이트해 주세요.");
 
   useEffect(() => {
     const config = getRuntimeConfig();
@@ -65,6 +68,7 @@ export default function SettingsPage() {
 
     setSavedMessage(message);
     setIsSaving(false);
+    setDirty(false);
   }
 
   function onResetToken() {
@@ -73,7 +77,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <section className="mx-auto w-full max-w-3xl space-y-6">
+    <section onChangeCapture={() => setDirty(true)} className="mx-auto w-full max-w-3xl space-y-6">
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
         <h1 className="text-2xl font-semibold text-slate-900">앱 설정</h1>
         <p className="mt-2 text-sm text-slate-600">

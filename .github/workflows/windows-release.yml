@@ -22,9 +22,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
         working-directory: apps-web
+      - name: Verify frontend update admission
+        run: node --test apps-web/tests/update-admission.test.mjs
       - name: Resolve matching Rust runtime before Tauri version checks
         working-directory: apps-web/src-tauri
         run: cargo update -p tauri --precise 2.13.0
+      - name: Prepare frontend and standalone Windows runtime for native tests
+        shell: pwsh
+        run: |
+          npm --prefix apps-web run build
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend validation failed' }
+          & ./scripts/Prepare-WindowsRuntime.ps1
+          'NOTIVA_RUNTIME_PREPARED=1' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify native single-process backend lifetime and data continuity
+        shell: pwsh
+        run: |
+          & ./.build/windows-runtime/.venv/Scripts/python.exe -m unittest discover -s windows-runtime/tests -v
+          if ($LASTEXITCODE -ne 0) { throw 'Native backend lifecycle checks failed' }
+      - name: Verify native Rust runtime ownership and staging
+        working-directory: apps-web/src-tauri
+        run: cargo test --lib
       - name: Build signed Windows installer and updater metadata
         uses: tauri-apps/tauri-action@v0
         env:

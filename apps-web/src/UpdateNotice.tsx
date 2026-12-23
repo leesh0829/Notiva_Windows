@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { isTauri } from "@tauri-apps/api/core";
+import { reserveUpdate } from "@/lib/update-admission";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
@@ -11,6 +12,22 @@ export function UpdateNotice() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const mounted = useRef(true);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [recovering, setRecovering] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  useLayoutEffect(() => {
+    if (preparing && !dialog.current?.open) dialog.current?.showModal();
+    else if (!preparing) dialog.current?.close();
+  }, [preparing]);
+  useEffect(() => {
+    if (!recovering) return;
+    const timer = setInterval(() => {
+      void invoke<string>("embedded_runtime_status").then((status) => {
+        if (status === "ready") { setMessage("백엔드를 복구했습니다. 앱을 계속 사용할 수 있습니다."); setRecovering(false); }
+      }).catch((error) => { setMessage(`백엔드 복구를 확인해 주세요: ${String(error)}`); setRecovering(false); });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [recovering]);
   async function find(manual: boolean) {
     if (!isTauri() || busy) return;
     setBusy(true);
@@ -36,17 +53,35 @@ export function UpdateNotice() {
     const update = available.current;
     if (!update || busy || !window.confirm("녹음·분석과 편집을 마친 뒤 업데이트해 주세요. 다운로드 후 Windows 설치 화면을 열까요?")) return;
     setBusy(true); setMessage("서명된 업데이트를 다운로드하고 있습니다…");
+    let release: (() => void) | undefined;
+    let prepared = false;
     try {
       await update.download(undefined, { timeout: 10 * 60 * 1000 });
-      setMessage("다운로드를 확인했습니다. Windows 설치 화면에서 진행해 주세요.");
+      release = reserveUpdate();
+      setPreparing(true);
+      prepared = true;
+      await invoke("prepare_embedded_runtime_update");
+      setMessage("Windows 설치 화면에서 진행해 주세요. 취소 후 앱이 닫히면 다시 실행해 주세요.");
       await update.install({ restartAfterInstall: true });
       await relaunch();
-    } catch { setMessage("업데이트를 완료하지 못했습니다. 앱을 계속 사용할 수 있습니다."); setBusy(false); }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      let recovery = "";
+      if (prepared) {
+        try { recovery = await invoke<string>("recover_embedded_runtime_update"); const status = await invoke<string>("embedded_runtime_status"); setRecovering(status === "recovering" || status === "starting"); }
+        catch { recovery = "백엔드 복구 상태를 확인하지 못했습니다. 진행 중인 작업이 끝난 뒤 앱을 다시 열어 주세요."; }
+      }
+      setMessage(`${detail} ${recovery}`);
+    } finally { release?.(); setPreparing(false); setBusy(false); }
+
   }
   if (!isTauri()) return null;
   return <aside className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-2 text-sm" aria-live="polite">
+    <dialog ref={dialog} onCancel={(event) => event.preventDefault()} className="rounded-lg p-6 backdrop:bg-black/40">
+      업데이트를 준비하고 있습니다. 진행 중인 작업이 종료되기를 기다려 주세요.
+    </dialog>
     <span>{message || (version ? `새 버전 ${version}을 사용할 수 있습니다.` : "Notiva")}</span>
-    <button className="rounded border px-3 py-1" disabled={busy} onClick={() => void find(true)}>업데이트 확인</button>
-    {version && <button className="rounded bg-sky-700 px-3 py-1 text-white" disabled={busy} onClick={() => void install()}>업데이트</button>}
+    <button className="rounded border px-3 py-1" disabled={busy || recovering} onClick={() => void find(true)}>업데이트 확인</button>
+    {version && <button className="rounded bg-sky-700 px-3 py-1 text-white" disabled={busy || recovering} onClick={() => void install()}>업데이트</button>}
   </aside>;
 }

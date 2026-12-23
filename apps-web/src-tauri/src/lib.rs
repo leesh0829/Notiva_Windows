@@ -17,22 +17,6 @@ use tauri::Runtime;
 const EMBEDDED_RUNTIME_DIR: &str = "embedded-runtime";
 
 #[cfg(target_os = "windows")]
-fn development_runtime_root() -> PathBuf {
-  PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-    .join("..")
-    .join("..")
-    .join("windows-runtime")
-}
-
-#[cfg(target_os = "windows")]
-fn development_backend_root() -> PathBuf {
-  PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-    .join("..")
-    .join("..")
-    .join("backend")
-}
-
-#[cfg(target_os = "windows")]
 fn bundled_runtime_root<M: Manager<R>, R: Runtime>(manager: &M) -> Result<PathBuf, String> {
   manager
     .path()
@@ -43,11 +27,7 @@ fn bundled_runtime_root<M: Manager<R>, R: Runtime>(manager: &M) -> Result<PathBu
 
 #[cfg(target_os = "windows")]
 fn resolve_runtime_source<M: Manager<R>, R: Runtime>(manager: &M) -> Result<PathBuf, String> {
-  let development_root = development_runtime_root();
-  if development_root.join("backend_launcher.py").exists() {
-    return Ok(development_root);
-  }
-
+  if cfg!(debug_assertions) { return Err("Development mode uses its separately launched backend; managed updating requires the installed app".into()); }
   let bundled_root = bundled_runtime_root(manager)?;
   if bundled_root.join("backend_launcher.py").exists() {
     return Ok(bundled_root);
@@ -57,71 +37,63 @@ fn resolve_runtime_source<M: Manager<R>, R: Runtime>(manager: &M) -> Result<Path
 }
 
 #[cfg(target_os = "windows")]
+fn stable_root<M: Manager<R>, R: Runtime>(manager: &M) -> Result<PathBuf, String> {
+  Ok(manager.path().app_local_data_dir().map_err(|e| e.to_string())?.join(EMBEDDED_RUNTIME_DIR))
+}
+
+#[cfg(target_os = "windows")]
 fn copy_runtime_tree(source: &Path, target: &Path) -> Result<(), String> {
-  for entry in fs::read_dir(source).map_err(|err| format!("failed to read runtime dir: {err}"))? {
-    let entry = entry.map_err(|err| format!("failed to enumerate runtime dir: {err}"))?;
-    let entry_type = entry
-      .file_type()
-      .map_err(|err| format!("failed to inspect runtime entry: {err}"))?;
-    let source_path = entry.path();
+  for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
+    let entry = entry.map_err(|e| e.to_string())?;
     let name = entry.file_name();
-    let name_text = name.to_string_lossy();
-
-    if name_text == "runtime-data" || name_text == "__pycache__" {
-      continue;
-    }
-
-    let target_path = target.join(&name);
-    if entry_type.is_dir() {
-      fs::create_dir_all(&target_path)
-        .map_err(|err| format!("failed to create runtime subdir: {err}"))?;
-      copy_runtime_tree(&source_path, &target_path)?;
-      continue;
-    }
-
-    if name_text == "backend.runtime.json" && target_path.exists() {
-      continue;
-    }
-
-    if let Some(parent) = target_path.parent() {
-      fs::create_dir_all(parent)
-        .map_err(|err| format!("failed to create runtime parent dir: {err}"))?;
-    }
-    fs::copy(&source_path, &target_path)
-      .map_err(|err| format!("failed to copy runtime file {:?}: {err}", source_path))?;
+    let text = name.to_string_lossy();
+    if matches!(text.as_ref(), "runtime-data" | "__pycache__" | "backend.runtime.json" | ".env" )
+      || text.starts_with(".env.") || text.ends_with(".db") || text.ends_with(".sqlite") || text.ends_with(".pyc") { continue; }
+    let metadata = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+    use std::os::windows::fs::MetadataExt;
+    if metadata.file_attributes() & 0x400 != 0 { return Err("Runtime reparse entries are unsupported".into()); }
+    let destination = target.join(name);
+    if metadata.is_dir() {
+      fs::create_dir_all(&destination).map_err(|e| e.to_string())?;
+      copy_runtime_tree(&entry.path(), &destination)?;
+    } else if metadata.is_file() {
+      fs::copy(entry.path(), destination).map_err(|e| e.to_string())?;
+    } else { return Err("Unsupported runtime entry".into()); }
   }
-
   Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn prepare_writable_runtime<M: Manager<R>, R: Runtime>(
-  manager: &M,
-  source_root: &Path,
-) -> Result<PathBuf, String> {
-  let writable_root = manager
-    .path()
-    .app_local_data_dir()
-    .map_err(|err| format!("failed to resolve app data dir: {err}"))?
-    .join(EMBEDDED_RUNTIME_DIR);
+fn prepare_writable_runtime<M: Manager<R>, R: Runtime>(manager: &M, source: &Path) -> Result<PathBuf, String> {
+  stage_runtime(&stable_root(manager)?, source, env!("CARGO_PKG_VERSION"))
+}
 
-  fs::create_dir_all(&writable_root)
-    .map_err(|err| format!("failed to create writable runtime dir: {err}"))?;
-  copy_runtime_tree(source_root, &writable_root)?;
-  let development_runtime = development_runtime_root();
-  if source_root == development_runtime {
-    let backend_source = development_backend_root();
-    if backend_source.exists() {
-      let backend_target = writable_root.join("backend");
-      fs::create_dir_all(&backend_target)
-        .map_err(|err| format!("failed to create backend runtime dir: {err}"))?;
-      copy_runtime_tree(&backend_source, &backend_target)?;
-    }
+#[cfg(target_os = "windows")]
+fn stage_runtime(stable: &Path, source: &Path, version: &str) -> Result<PathBuf, String> {
+  fs::create_dir_all(&stable).map_err(|e| e.to_string())?;
+  let config = stable.join("backend.runtime.json");
+  if !config.exists() {
+    if stable.join("runtime-data").exists() { return Err("Existing data needs its original backend.runtime.json; restore the configuration before starting".into()); }
+    let defaults = fs::read(source.join("backend.runtime.json")).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&config).map_err(|e| e.to_string())?;
+    file.write_all(&defaults).map_err(|e| e.to_string())?;
   }
-  fs::create_dir_all(writable_root.join("runtime-data"))
-    .map_err(|err| format!("failed to create runtime data dir: {err}"))?;
-
-  Ok(writable_root)
+  let versions = stable.join("versions");
+  fs::create_dir_all(&versions).map_err(|e| e.to_string())?;
+  let target = versions.join(version);
+  if fs::read_to_string(target.join(".complete")).ok().as_deref() == Some(version)
+    && ["backend_launcher.py", "backend/app/main.py", ".venv/Scripts/python.exe"].iter().all(|p| target.join(p).is_file()) { return Ok(target); }
+  if target.exists() { return Err("Incomplete runtime version exists; preserve it and reinstall a new app version".into()); }
+  let stage = versions.join(format!(".stage-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos()));
+  fs::create_dir(&stage).map_err(|e| e.to_string())?;
+  copy_runtime_tree(source, &stage)?;
+  for required in ["backend_launcher.py", "backend/app/main.py", ".venv/Scripts/python.exe"] {
+    if !stage.join(required).is_file() { return Err(format!("Incomplete bundled runtime: {required}")); }
+  }
+  fs::write(stage.join(".complete"), version).map_err(|e| e.to_string())?;
+  fs::rename(&stage, &target).map_err(|e| e.to_string())?;
+  Ok(target)
 }
 
 #[cfg(target_os = "windows")]
@@ -190,8 +162,10 @@ fn sync_embedded_runtime_config(
   app: tauri::AppHandle,
   payload: EmbeddedRuntimeConfigPayload,
 ) -> Result<EmbeddedRuntimeConfigSyncResult, String> {
-  let source_root = resolve_runtime_source(&app)?;
-  let runtime_root = prepare_writable_runtime(&app, &source_root)?;
+  let owner = app.state::<Owner>();
+  let state = owner.lock().map_err(|e| e.to_string())?;
+  if state.reserved || state.recovering { return Err("업데이트 준비 중에는 설정을 변경할 수 없습니다.".into()); }
+  let runtime_root = stable_root(&app)?;
   let config_path = runtime_root.join("backend.runtime.json");
   let mut runtime_payload = load_runtime_payload(&config_path)?;
   let runtime_object = runtime_payload
@@ -226,28 +200,139 @@ fn sync_embedded_runtime_config(
 }
 
 #[cfg(target_os = "windows")]
-fn spawn_embedded_backend<M: Manager<R>, R: Runtime>(manager: &M) -> Result<(), String> {
-  let source_root = resolve_runtime_source(manager)?;
-  let runtime_root = prepare_writable_runtime(manager, &source_root)?;
-  let port = embedded_backend_port(&runtime_root);
+#[derive(Default)]
+struct BackendOwner {
+  child: Option<std::process::Child>,
+  runtime: PathBuf,
+  config: PathBuf,
+  ready: PathBuf,
+  installed: bool,
+  external: bool,
+  reserved: bool,
+  recovering: bool,
+  recovery_started: bool,
+  error: String,
+}
+#[cfg(target_os = "windows")]
+type Owner = std::sync::Arc<std::sync::Mutex<BackendOwner>>;
 
-  if backend_is_running(port) {
-    return Ok(());
+#[cfg(target_os = "windows")]
+impl BackendOwner {
+  fn start(&mut self) -> Result<(), String> {
+    if self.child.is_some() { return Err("Backend still draining; wait before retrying".into()); }
+    let port = embedded_backend_port(self.config.parent().ok_or("Missing stable config directory")?);
+    if backend_is_running(port) { self.external = true; return Err("An external backend is using the port. Close it normally and reopen Notiva".into()); }
+    let _ = fs::remove_file(&self.ready);
+    use std::os::windows::process::CommandExt;
+    let child = Command::new(self.runtime.join(".venv/Scripts/python.exe"))
+      .creation_flags(0x08000000)
+      .arg(self.runtime.join("backend_launcher.py"))
+      .env("RUNTIME_CONFIG_PATH", &self.config).env("NOTIVA_MANAGED_READY", &self.ready)
+      .current_dir(self.config.parent().ok_or("Missing config directory")?)
+      .stdin(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    self.child = Some(child); self.external = false;
+    Ok(())
   }
-
-  let python_exe = runtime_root.join(".venv").join("Scripts").join("python.exe");
-  let launcher = runtime_root.join("backend_launcher.py");
-  let backend_dir = runtime_root.join("backend");
-  if !python_exe.exists() || !launcher.exists() || !backend_dir.is_dir() {
-    return Err("embedded backend runtime is incomplete".to_string());
+  fn recover_tick(&mut self) {
+    if !self.recovering { return; }
+    match self.observe_exit() {
+      Err(e) => { self.error = e; return; }
+      Ok(Some(_)) if self.recovery_started => { self.error = "Backend recovery failed; reopen the app after work finishes".into(); self.recovering = false; return; }
+      _ => {}
+    }
+    if self.child.is_none() {
+      match self.start() {
+        Err(e) => { self.error = e; self.recovering = false; }
+        Ok(()) => { self.error.clear(); self.recovery_started = true; }
+      }
+    } else if self.recovery_started && self.ready.is_file() { self.recovering = false; }
   }
+  fn observe_exit(&mut self) -> Result<Option<std::process::ExitStatus>, String> {
+    let status = match self.child.as_mut() { Some(c) => c.try_wait().map_err(|e| e.to_string())?, None => None };
+    if status.is_some() { self.child.take(); let _ = fs::remove_file(&self.ready); }
+    Ok(status)
+  }
+}
 
-  Command::new(python_exe)
-    .arg(launcher)
-    .current_dir(runtime_root)
-    .spawn()
-    .map_err(|err| format!("failed to launch embedded backend: {err}"))?;
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn prepare_embedded_runtime_update(app: tauri::AppHandle) -> Result<(), String> {
+  let owner = app.state::<Owner>().inner().clone();
+  tauri::async_runtime::spawn_blocking(move || {
+    {
+      let mut state = owner.lock().map_err(|e| e.to_string())?;
+      if !state.installed || state.external { return Err("설치된 Notiva의 관리 백엔드에서만 업데이트할 수 있습니다. 외부 백엔드를 정상 종료하고 설치 앱을 열어 주세요.".into()); }
+      if state.reserved || state.recovering { return Err("백엔드 종료 또는 복구 중입니다. 잠시 기다려 주세요.".into()); }
+      if !state.ready.is_file() || state.child.is_none() { return Err("백엔드가 준비되지 않았습니다. 앱을 다시 열어 주세요.".into()); }
+      state.reserved = true;
+      if let Some(child) = state.child.as_mut() { child.stdin.take(); }
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+      {
+        let mut state = owner.lock().map_err(|e| e.to_string())?;
+        if let Some(status) = state.observe_exit()? {
+          if status.success() { return Ok(()); }
+          state.reserved = false; state.recovering = true; state.recovery_started = false;
+          return Err("백엔드가 정상 종료되지 않아 설치를 중단했습니다. 복구 중입니다.".into());
+        }
+        if std::time::Instant::now() >= deadline {
+          state.reserved = false; state.recovering = true; state.recovery_started = false;
+          return Err("진행 중인 작업이 종료되기를 기다리고 있습니다. 설치하지 않았으며 작업 완료 후 백엔드를 복구합니다.".into());
+        }
+      }
+      std::thread::sleep(Duration::from_millis(100));
+    }
+  }).await.map_err(|e| e.to_string())?
+}
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn recover_embedded_runtime_update(app: tauri::AppHandle) -> Result<String, String> {
+  let owner = app.state::<Owner>();
+  let mut state = owner.lock().map_err(|e| e.to_string())?;
+  if !state.reserved && !state.recovering { return Ok("기존 백엔드를 계속 사용합니다.".into()); }
+  state.reserved = false;
+  if !state.recovering { state.recovering = true; state.recovery_started = false; }
+  state.observe_exit()?;
+  Ok("작업 종료 후 백엔드를 복구합니다. 준비될 때까지 잠시 기다려 주세요. 설치 화면을 취소한 뒤 앱이 닫혔다면 다시 실행해 주세요.".into())
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn embedded_runtime_status(app: tauri::AppHandle) -> Result<String, String> {
+  let owner = app.state::<Owner>();
+  let mut state = owner.lock().map_err(|e| e.to_string())?;
+  if !state.error.is_empty() { return Err(state.error.clone()); }
+  if state.external { return Ok("external".into()); }
+  if state.recovering { return Ok("recovering".into()); }
+  if state.reserved { return Ok("prepared".into()); }
+  if state.observe_exit()?.is_some() { return Err("Backend exited; reopen the app".into()); }
+  Ok(if state.ready.is_file() { "ready" } else { "starting" }.into())
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_embedded_backend(app: &tauri::AppHandle) -> Result<(), String> {
+  let owner: Owner = Default::default();
+  app.manage(owner.clone());
+  if cfg!(debug_assertions) { owner.lock().unwrap().external = true; return Ok(()); }
+  let source = resolve_runtime_source(app)?;
+  let runtime = prepare_writable_runtime(app, &source)?;
+  let config = stable_root(app)?.join("backend.runtime.json");
+  let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+  // NSIS installs its uninstaller beside the application. An unpackaged release is not an install destination.
+  let installed = exe.parent().map(|p| p.join("uninstall.exe").is_file() && p.join("embedded-runtime/backend_launcher.py").is_file()).unwrap_or(false);
+  let ready = stable_root(app)?.join(format!(".backend-ready-{}", std::process::id()));
+  {
+    let mut state = owner.lock().unwrap();
+    state.runtime = runtime; state.config = config; state.ready = ready; state.installed = installed;
+    if let Err(e) = state.start() { state.error = e; }
+  }
+  std::thread::spawn(move || loop {
+    std::thread::sleep(Duration::from_millis(250));
+    let Ok(mut state) = owner.lock() else { break; };
+    state.recover_tick();
+  });
   Ok(())
 }
 
@@ -258,23 +343,107 @@ pub fn run() {
   let builder = builder
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_process::init())
-    .invoke_handler(tauri::generate_handler![sync_embedded_runtime_config]);
-
-  builder.setup(|app| {
+    .invoke_handler(tauri::generate_handler![sync_embedded_runtime_config, prepare_embedded_runtime_update, recover_embedded_runtime_update, embedded_runtime_status]);
+  let application = builder.setup(|app| {
       #[cfg(target_os = "windows")]
-      if let Err(err) = spawn_embedded_backend(app) {
+      if let Err(err) = spawn_embedded_backend(app.handle()) {
         return Err(Box::new(std::io::Error::new(std::io::ErrorKind::Other, err)));
       }
-
       if cfg!(debug_assertions) {
-        app.handle().plugin(
-          tauri_plugin_log::Builder::default()
-            .level(log::LevelFilter::Info)
-            .build(),
-        )?;
+        app.handle().plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;
       }
       Ok(())
-    })
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    }).build(tauri::generate_context!()).expect("error while building tauri application");
+  application.run(|app, event| {
+    #[cfg(target_os = "windows")]
+    if matches!(event, tauri::RunEvent::Exit) {
+      if let Some(owner) = app.try_state::<Owner>() {
+        if let Ok(mut state) = owner.lock() {
+          state.recovering = false;
+          if let Some(child) = state.child.as_mut() { child.stdin.take(); }
+        }
+      }
+    }
+  });
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod lifecycle_tests {
+  use super::*;
+  fn temporary(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("notiva-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir_all(&path).unwrap(); path
+  }
+  #[test]
+  fn version_staging_keeps_data_and_reuses_complete_versions() {
+    let root = temporary("stage"); let source = root.join("source"); let stable = root.join("stable");
+    for file in ["backend_launcher.py", "backend/app/main.py", ".venv/Scripts/python.exe", "backend.runtime.json", ".env", "runtime-data/app.db"] {
+      let path = source.join(file); fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(path, "default").unwrap();
+    }
+    fs::create_dir_all(stable.join("runtime-data")).unwrap();
+    fs::write(stable.join("backend.runtime.json"), "user-config").unwrap();
+    fs::write(stable.join("runtime-data/app.db"), "user-db").unwrap();
+    let first = stage_runtime(&stable, &source, "1.0.0").unwrap();
+    assert!(!first.join("runtime-data").exists()); assert!(!first.join(".env").exists()); assert!(!first.join("backend.runtime.json").exists());
+    fs::write(source.join("backend_launcher.py"), "changed").unwrap();
+    assert_eq!(stage_runtime(&stable, &source, "1.0.0").unwrap(), first);
+    assert_eq!(fs::read_to_string(first.join("backend_launcher.py")).unwrap(), "default");
+    stage_runtime(&stable, &source, "1.0.1").unwrap();
+    assert_eq!(fs::read_to_string(stable.join("backend.runtime.json")).unwrap(), "user-config");
+    assert_eq!(fs::read_to_string(stable.join("runtime-data/app.db")).unwrap(), "user-db");
+    fs::create_dir(stable.join("versions/2.0.0")).unwrap();
+    assert!(stage_runtime(&stable, &source, "2.0.0").is_err());
+    fs::remove_dir_all(root).unwrap();
+  }
+  #[test]
+  fn native_owner_keeps_external_listener_and_reaps_only_owned_backend() {
+    let root = temporary("owner");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = root.join("backend.runtime.json");
+    fs::write(&config, serde_json::json!({"port":port,"task_always_eager":true,"database_url":"sqlite:///./runtime-data/app.db","local_storage_dir":"./runtime-data/storage"}).to_string()).unwrap();
+    let runtime = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.build/windows-runtime").canonicalize().unwrap();
+    let mut owner = BackendOwner { runtime, config, ready: root.join("ready"), installed: true, ..Default::default() };
+    assert!(owner.start().is_err()); assert!(owner.external); assert!(owner.child.is_none());
+    assert_eq!(listener.local_addr().unwrap().port(), port); drop(listener);
+    owner.start().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !owner.ready.is_file() {
+      if let Some(status) = owner.observe_exit().unwrap() { panic!("Native backend exited before readiness: {status}"); }
+      if std::time::Instant::now() >= deadline {
+        owner.child.as_mut().unwrap().stdin.take();
+        owner.child.as_mut().unwrap().wait().unwrap();
+        panic!("Native backend did not become ready");
+      }
+      std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(owner.start().is_err()); // Never duplicate an existing owned child.
+    let old_pid = owner.child.as_ref().unwrap().id();
+    owner.child.as_mut().unwrap().stdin.take();
+    owner.recovering = true;
+    owner.recover_tick();
+    assert!(owner.recovering); // Old readiness cannot mark a draining child as recovered.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while owner.recovering {
+      owner.recover_tick();
+      if std::time::Instant::now() >= deadline {
+        if let Some(child) = owner.child.as_mut() { child.stdin.take(); child.wait().unwrap(); }
+        panic!("Native recovery did not complete: {}", owner.error);
+      }
+      std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(owner.error.is_empty());
+    assert_ne!(owner.child.as_ref().unwrap().id(), old_pid);
+    owner.child.as_mut().unwrap().stdin.take();
+    assert!(owner.child.as_mut().unwrap().wait().unwrap().success());
+    assert!(owner.observe_exit().unwrap().is_some()); assert!(owner.child.is_none());
+    assert!(root.join("runtime-data/app.db").is_file());
+    fs::remove_dir_all(root).unwrap();
+  }
+  #[test]
+  fn missing_config_never_selects_a_new_database() {
+    let root = temporary("legacy"); fs::create_dir(root.join("runtime-data")).unwrap();
+    assert!(stage_runtime(&root, &root, "1.0.0").is_err());
+    assert!(!root.join("backend.runtime.json").exists()); fs::remove_dir_all(root).unwrap();
+  }
 }

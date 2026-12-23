@@ -1,3 +1,4 @@
+import { useUpdateBlocker } from "@/lib/update-admission";
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -309,6 +310,7 @@ export default function RecordingDetailPage() {
   const [hydrated, setHydrated] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [refreshSeed, setRefreshSeed] = useState(0);
+  useUpdateBlocker(loadingQa || savingNote || savingSpeaker || retrying || regeneratingSummary || deletingAudio || !!question || noteMd !== (recording?.note_md ?? ""), "메모와 질문을 저장하고 진행 중인 분석 작업을 마친 뒤 업데이트해 주세요.");
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioLoadingRef = useRef(false);
   const ownedAudioUrlRef = useRef<string | null>(null);

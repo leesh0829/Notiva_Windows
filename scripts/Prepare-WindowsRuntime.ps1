@@ -4,6 +4,14 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $stage = Join-Path $repoRoot '.build/windows-runtime'
+# CI prepares/tests this exact checkout before allowing the publishing action.
+# This is a job-local opt-in, never a persistent cache for a source build.
+if ($env:NOTIVA_RUNTIME_PREPARED -eq '1') {
+    foreach ($required in @('backend_launcher.py','backend/app/main.py','.venv/Scripts/python.exe','backend.runtime.json')) {
+        if (-not (Test-Path (Join-Path $stage $required) -PathType Leaf)) { throw 'Verified CI runtime is incomplete' }
+    }
+    return
+}
 $pythonVersion = (& python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')").Trim()
 if ($pythonVersion -ne '3.12') { throw 'Native build requires Python 3.12 on Windows (CI config supplies it)' }
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }

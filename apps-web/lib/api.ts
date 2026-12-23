@@ -1,3 +1,4 @@
+import { beginRuntimeRequest } from "@/lib/update-admission";
 import type {
   AuthCredentials,
   AuthTokenResponse,
@@ -84,7 +85,7 @@ async function ensureToken(): Promise<string> {
     throw authRequiredError();
   }
 
-  const response = await fetch(`${apiBase}/auth/dev-token`, {
+  const response = await runtimeFetch(`${apiBase}/auth/dev-token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ user_id: devUserId }),
@@ -102,7 +103,7 @@ async function authedFetch(path: string, init: RequestInit = {}): Promise<Respon
   const token = await ensureToken();
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${token}`);
-  return fetch(`${apiBase}${path}`, {
+  return runtimeFetch(`${apiBase}${path}`, {
     ...init,
     headers,
     cache: "no-store",
@@ -138,7 +139,7 @@ async function requestBlob(path: string, init: RequestInit = {}): Promise<Blob> 
 
 export async function register(payload: AuthCredentials): Promise<AuthTokenResponse> {
   const apiBase = getApiBaseOrThrow();
-  const response = await fetch(`${apiBase}/auth/register`, {
+  const response = await runtimeFetch(`${apiBase}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -154,7 +155,7 @@ export async function register(payload: AuthCredentials): Promise<AuthTokenRespo
 
 export async function login(payload: AuthCredentials): Promise<AuthTokenResponse> {
   const apiBase = getApiBaseOrThrow();
-  const response = await fetch(`${apiBase}/auth/login`, {
+  const response = await runtimeFetch(`${apiBase}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -353,4 +354,10 @@ export async function purgeRecording(id: string): Promise<void> {
   await request<unknown>(`/recordings/${id}/purge`, {
     method: "DELETE",
   });
+}
+
+async function runtimeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const finish = beginRuntimeRequest();
+  try { return await fetch(input, init); }
+  finally { finish(); }
 }

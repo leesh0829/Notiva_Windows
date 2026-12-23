@@ -1,0 +1,11 @@
+# Windows updates and local data
+
+The installed Novita app checks its signed GitHub update feed. A download or signature failure leaves the backend running. Finish recording/uploading, save notes, submit or clear pending questions, and save settings before installing. Preparation refuses installation while frontend work is pending. It then closes only the app-owned backend's parent pipe, waits up to 30 seconds for graceful completion, and authorizes installation only after successful process exit. Backend requests/eager jobs drain without a forced cancellation deadline.
+
+If work takes longer, installation is refused and the retained backend finishes naturally. The app starts one replacement backend only after that exact child exits; the update notice reports recovery. A legacy backend occupying the port is never terminated. Close it normally and reopen the installed app before updating.
+
+Windows installer cancellation can happen after the GUI exits. If the app closes when you cancel, open the existing installed app again. Its stable data/config remain at the existing Tauri LocalAppData `com.novita.app/embedded-runtime` root (`backend.runtime.json` and `runtime-data`). Immutable Python/backend code is staged separately under `versions/<app-version>` and old versions are retained. No recording database, source `.env`, or user config is copied into the installer or replaced by an update.
+
+Source/debug and unpackaged release execution do not establish an NSIS install destination. Updating requires a bundled release next to its NSIS `uninstall.exe`. Use the existing development launcher for source development. Installing over source-runtime data is not an automatic migration: preserve the source runtime and establish the original config/data context before a one-time installed bootstrap. No active installed Notiva Windows path was found in the supplied runtime inventory.
+
+Native validation: the Windows release workflow builds the signed installer, tests the packaged standalone Python with real EOF/in-flight-write/listener fixtures, and runs Rust tests for version staging, stable data, owner recovery and process ownership. Actual GUI/NSIS cancellation and user-specific first installation still require Windows acceptance; portable tests do not certify those interactions.

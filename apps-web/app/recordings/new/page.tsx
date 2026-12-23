@@ -1,3 +1,4 @@
+import { useUpdateBlocker } from "@/lib/update-admission";
 "use client";
 
 import { useEffect, useState } from "react";
@@ -22,6 +23,7 @@ export default function NewRecordingPage() {
   const [error, setError] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const navigate = useNavigate();
+  useUpdateBlocker(loading || !!file || !!title || !!folderName || !!noteMd, "새 녹음과 메모를 업로드하고 작업을 마친 뒤 업데이트해 주세요.");
 
   useEffect(() => {
     if (!hasStoredToken()) {
