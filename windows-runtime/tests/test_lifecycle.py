@@ -32,6 +32,65 @@ async def app(scope, receive, send):
         await send({'type': 'http.response.body', 'body': b'done'})
 '''
 
+class OwnedFixtureProcess:
+    """Observe only the fixture-reported child, captured while its parent is alive.
+
+    Ready-file removal precedes interpreter teardown. A process handle/pidfd proves
+    termination before Windows is asked to remove that process's working directory.
+    """
+    def __init__(self, pid):
+        self.pid = pid
+        self.handle = None
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+            self.ctypes = ctypes
+            self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            self.kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            self.kernel.OpenProcess.restype = wintypes.HANDLE
+            self.kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            self.kernel.WaitForSingleObject.restype = wintypes.DWORD
+            self.kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            self.kernel.GetExitCodeProcess.restype = wintypes.BOOL
+            self.kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            self.kernel.CloseHandle.restype = wintypes.BOOL
+            self.handle = self.kernel.OpenProcess(0x00100000 | 0x1000, False, pid)
+            if not self.handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+        elif sys.platform == "linux":
+            self.handle = os.pidfd_open(pid)
+        else:
+            raise RuntimeError("Fixture process observation requires Windows or Linux")
+
+    def wait(self, timeout):
+        if sys.platform == "win32":
+            from ctypes import wintypes
+            result = self.kernel.WaitForSingleObject(self.handle, int(timeout * 1000))
+            if result == 0x102:
+                raise TimeoutError(f"Owned fixture child {self.pid} did not terminate")
+            if result != 0:
+                raise self.ctypes.WinError(self.ctypes.get_last_error())
+            code = wintypes.DWORD()
+            if not self.kernel.GetExitCodeProcess(self.handle, self.ctypes.byref(code)):
+                raise self.ctypes.WinError(self.ctypes.get_last_error())
+            if code.value != 0:
+                raise AssertionError(f"Owned fixture child exited unsuccessfully: {code.value}")
+        else:
+            import select
+            if not select.select([self.handle], [], [], timeout)[0]:
+                raise TimeoutError(f"Owned fixture child {self.pid} did not terminate")
+
+    def close(self):
+        if self.handle is None:
+            return
+        handle, self.handle = self.handle, None
+        if sys.platform == "win32":
+            if not self.kernel.CloseHandle(handle):
+                raise self.ctypes.WinError(self.ctypes.get_last_error())
+        else:
+            os.close(handle)
+
+
 class LifecycleTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -87,15 +146,22 @@ class LifecycleTests(unittest.TestCase):
 
     def test_parent_exit_closes_owned_pipe_and_active_write_finishes(self):
         trigger = self.root / 'parent-exit'
+        child_pid = self.root / 'fixture-child-pid'
+        owned = None
         script = ("import os,subprocess,sys,time; "
                   "from pathlib import Path; "
                   "child=subprocess.Popen([sys.executable,sys.argv[1]],stdin=subprocess.PIPE); "
+                  "Path(sys.argv[3]).write_text(str(child.pid)); "
                   "trigger=Path(sys.argv[2]); "
                   "exec('while not trigger.exists(): time.sleep(.025)'); os._exit(0)")
-        parent = subprocess.Popen([sys.executable, '-c', script, str(self.code / 'backend_launcher.py'), str(trigger)],
+        parent = subprocess.Popen([sys.executable, '-c', script, str(self.code / 'backend_launcher.py'), str(trigger), str(child_pid)],
             env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            self.wait_for(self.ready.exists)
+            self.wait_for(lambda: child_pid.exists() and self.ready.exists())
+            self.assertIsNone(parent.poll())
+            pid = int(child_pid.read_text())
+            self.assertEqual(int(self.ready.read_text()), pid)
+            owned = OwnedFixtureProcess(pid)
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 request = pool.submit(lambda: urllib.request.urlopen(f'http://127.0.0.1:{self.port}/', timeout=8).read())
                 self.wait_for(lambda: (self.root / 'began').exists())
@@ -104,9 +170,19 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(request.result(timeout=8), b'done')
             self.wait_for(lambda: not self.ready.exists())
             self.assertEqual((self.root / 'finished').read_text(), 'flushed')
+            owned.wait(timeout=10)
+            with socket.socket() as probe:
+                probe.settimeout(1)
+                self.assertNotEqual(probe.connect_ex(('127.0.0.1', self.port)), 0)
         finally:
             trigger.touch()
-            parent.wait(timeout=10)
+            try:
+                parent.wait(timeout=10)
+                if owned is not None:
+                    owned.wait(timeout=10)
+            finally:
+                if owned is not None:
+                    owned.close()
 
     def test_external_listener_is_not_terminated(self):
         with socket.socket() as listener:
