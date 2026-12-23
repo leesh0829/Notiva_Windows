@@ -10,7 +10,8 @@
     "cap:android": "node ./node_modules/@capacitor/cli/bin/capacitor run android",
     "cap:ios": "node ./node_modules/@capacitor/cli/bin/capacitor run ios",
     "tauri:dev": "node ./node_modules/@tauri-apps/cli/tauri.js dev",
-    "tauri:build": "node ./node_modules/@tauri-apps/cli/tauri.js build"
+    "tauri:build": "node ./node_modules/@tauri-apps/cli/tauri.js build",
+    "tauri": "node ./node_modules/@tauri-apps/cli/tauri.js"
   },
   "dependencies": {
     "@capacitor/android": "^8.2.0",
