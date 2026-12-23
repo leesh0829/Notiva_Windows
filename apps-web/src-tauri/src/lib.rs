@@ -381,8 +381,34 @@ pub fn run() {
 mod lifecycle_tests {
   use super::*;
   fn temporary(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("notiva-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    fs::create_dir_all(&path).unwrap(); path
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+      let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      let path = std::env::temp_dir().join(format!("notiva-{name}-{}-{sequence}", std::process::id()));
+      match fs::create_dir(&path) {
+        Ok(()) => { eprintln!("fixture directory: {}", path.display()); return path; }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+        Err(error) => panic!("Cannot create isolated fixture directory: {error}"),
+      }
+    }
+  }
+  fn wait_fixture_exit(child: &mut std::process::Child, timeout: Duration, phase: &str) -> Result<std::process::ExitStatus, String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+      if let Some(status) = child.try_wait().map_err(|e| e.to_string())? { return Ok(status); }
+      if std::time::Instant::now() >= deadline { break; }
+      std::thread::sleep(Duration::from_millis(25));
+    }
+    let failure = format!("Fixture-owned PID {} timed out during {phase}; stdin_open={}", child.id(), child.stdin.is_some());
+    eprintln!("{failure}");
+    // Test-only emergency cleanup of this exact synthetic child; never a production shutdown path.
+    child.kill().map_err(|e| format!("{failure}; owned cleanup failed: {e}"))?;
+    let cleanup_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < cleanup_deadline {
+      if child.try_wait().map_err(|e| e.to_string())?.is_some() { return Err(failure); }
+      std::thread::sleep(Duration::from_millis(25));
+    }
+    Err(format!("{failure}; exact owned process did not exit after cleanup"))
   }
   #[test]
   fn version_staging_keeps_data_and_reuses_complete_versions() {
@@ -422,7 +448,7 @@ mod lifecycle_tests {
       if let Some(status) = owner.observe_exit().unwrap() { panic!("Native backend exited before readiness: {status}"); }
       if std::time::Instant::now() >= deadline {
         owner.child.as_mut().unwrap().stdin.take();
-        owner.child.as_mut().unwrap().wait().unwrap();
+        wait_fixture_exit(owner.child.as_mut().unwrap(), Duration::from_secs(15), "owner close").unwrap();
         panic!("Native backend did not become ready");
       }
       std::thread::sleep(Duration::from_millis(50));
@@ -437,7 +463,7 @@ mod lifecycle_tests {
     while owner.recovering {
       owner.recover_tick();
       if std::time::Instant::now() >= deadline {
-        if let Some(child) = owner.child.as_mut() { child.stdin.take(); child.wait().unwrap(); }
+        if let Some(child) = owner.child.as_mut() { child.stdin.take(); wait_fixture_exit(child, Duration::from_secs(15), "owner recovery cleanup").unwrap(); }
         panic!("Native recovery did not complete: {}", owner.error);
       }
       std::thread::sleep(Duration::from_millis(50));
@@ -445,7 +471,7 @@ mod lifecycle_tests {
     assert!(owner.error.is_empty());
     assert_ne!(owner.child.as_ref().unwrap().id(), old_pid);
     owner.child.as_mut().unwrap().stdin.take();
-    assert!(owner.child.as_mut().unwrap().wait().unwrap().success());
+    assert!(wait_fixture_exit(owner.child.as_mut().unwrap(), Duration::from_secs(15), "owner close").unwrap().success());
     assert!(owner.observe_exit().unwrap().is_some()); assert!(owner.child.is_none());
     assert!(root.join("runtime-data/app.db").is_file());
     fs::remove_dir_all(root).unwrap();
@@ -486,13 +512,22 @@ mod lifecycle_tests {
   }
   impl Drop for PreparationFixture {
     fn drop(&mut self) {
-      let _ = fs::write(&self.gate, "finished");
+      let mut failures = Vec::new();
+      if let Err(error) = fs::write(&self.gate, "finished") { failures.push(format!("Cannot release fixture gate {}: {error}", self.gate.display())); }
       {
         let mut state = self.owner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.recovering = false;
-        if let Some(child) = state.child.as_mut() { child.stdin.take(); let _ = child.wait(); }
+        if let Some(child) = state.child.as_mut() {
+          child.stdin.take();
+          if let Err(error) = wait_fixture_exit(child, Duration::from_secs(15), "fixture drop") { failures.push(error); }
+        }
+        state.child.take(); // Release the exact exited process handle before deleting its cwd.
       }
-      let _ = fs::remove_dir_all(&self.root);
+      if let Err(error) = fs::remove_dir_all(&self.root) { failures.push(format!("Cannot remove fixture {}: {error}", self.root.display())); }
+      if !failures.is_empty() {
+        let message = failures.join("; "); eprintln!("{message}");
+        if !std::thread::panicking() { panic!("{message}"); }
+      }
     }
   }
   #[test]
@@ -550,6 +585,7 @@ mod lifecycle_tests {
   #[test]
   fn production_preparation_rejects_unsuccessful_exit_and_failed_replacement_readiness() {
     let fixture = PreparationFixture::new(7); fixture.finish_drain();
+    eprintln!("failure fixture {}: prepare old exit7", fixture.root.display());
     assert!(prepare_owned_backend(&fixture.owner, Duration::from_secs(10)).is_err());
     {
       let mut state = fixture.owner.lock().unwrap();
@@ -558,8 +594,10 @@ mod lifecycle_tests {
       let mut config = load_runtime_payload(&state.config).unwrap();
       config["task_always_eager"] = serde_json::Value::Bool(false);
       write_runtime_payload(&state.config, &config).unwrap();
+      eprintln!("failure fixture {}: non-eager config readback={}", fixture.root.display(), load_runtime_payload(&state.config).unwrap()["task_always_eager"]);
       state.recover_tick(); assert!(state.recovery_started); assert!(state.child.is_some());
-      assert!(!state.child.as_mut().unwrap().wait().unwrap().success());
+      eprintln!("failure fixture {}: replacement PID {}", fixture.root.display(), state.child.as_ref().unwrap().id());
+      assert!(!wait_fixture_exit(state.child.as_mut().unwrap(), Duration::from_secs(15), "non-eager replacement must refuse startup").unwrap().success());
       // Repeated recovery must not swallow the failed replacement's exit status.
       state.request_recovery().unwrap(); state.request_recovery().unwrap();
       state.recover_tick();

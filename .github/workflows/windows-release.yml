@@ -39,9 +39,14 @@ jobs:
         run: |
           & ./.build/windows-runtime/.venv/Scripts/python.exe -m unittest discover -s windows-runtime/tests -v
           if ($LASTEXITCODE -ne 0) { throw 'Native backend lifecycle checks failed' }
-      - name: Verify native Rust runtime ownership and staging
+      - name: Compile native Rust lifecycle tests
+        timeout-minutes: 20
         working-directory: apps-web/src-tauri
-        run: cargo test --lib
+        run: cargo test --lib --no-run
+      - name: Verify native Rust runtime ownership and staging
+        timeout-minutes: 5
+        working-directory: apps-web/src-tauri
+        run: cargo test --lib -- --nocapture
       - name: Build signed Windows installer and updater metadata
         uses: tauri-apps/tauri-action@v0
         env:
