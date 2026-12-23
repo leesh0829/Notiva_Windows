@@ -62,6 +62,17 @@ class OwnedFixtureProcess:
         else:
             raise RuntimeError("Fixture process observation requires Windows or Linux")
 
+    def is_alive(self):
+        if sys.platform == "win32":
+            result = self.kernel.WaitForSingleObject(self.handle, 0)
+            if result == 0x102:
+                return True
+            if result == 0:
+                return False
+            raise self.ctypes.WinError(self.ctypes.get_last_error())
+        import select
+        return not select.select([self.handle], [], [], 0)[0]
+
     def wait(self, timeout):
         if sys.platform == "win32":
             from ctypes import wintypes
@@ -117,28 +128,32 @@ class LifecycleTests(unittest.TestCase):
             if time.monotonic() >= deadline: self.fail('deadline exceeded')
             time.sleep(.025)
 
-    def start(self):
-        process = subprocess.Popen([sys.executable, str(self.code / 'backend_launcher.py')], env=self.env,
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(lambda: process.poll() is None and (process.stdin.close(), process.wait(timeout=10)))
+    def wait_for_ready(self, pid, is_alive):
         observed_ready = None
         def matching_live_pid():
             nonlocal observed_ready
-            self.assertIsNone(process.poll(), "Owned backend exited before publishing readiness")
+            self.assertTrue(is_alive(), "Owned backend/parent exited before publishing readiness")
             try:
                 marker = self.ready.read_text()
             except (FileNotFoundError, PermissionError):
                 return False
             # Creation/truncation precedes the write; existence or empty/partial
             # contents do not establish readiness for this exact live child.
-            if marker != str(process.pid):
+            if marker != str(pid):
                 return False
-            self.assertIsNone(process.poll(), "Owned backend exited while publishing readiness")
+            self.assertTrue(is_alive(), "Owned backend/parent exited while publishing readiness")
             observed_ready = marker
             return True
         self.wait_for(matching_live_pid)
+        self.assertTrue(is_alive())
+        self.assertEqual(observed_ready, str(pid))
+
+    def start(self):
+        process = subprocess.Popen([sys.executable, str(self.code / 'backend_launcher.py')], env=self.env,
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: process.poll() is None and (process.stdin.close(), process.wait(timeout=10)))
+        self.wait_for_ready(process.pid, lambda: process.poll() is None)
         self.assertIsNone(process.poll())
-        self.assertEqual(observed_ready, str(process.pid))
         return process
 
     def test_eof_drains_active_write_without_nested_process_and_preserves_stable_data(self):
@@ -166,17 +181,30 @@ class LifecycleTests(unittest.TestCase):
         script = ("import os,subprocess,sys,time; "
                   "from pathlib import Path; "
                   "child=subprocess.Popen([sys.executable,sys.argv[1]],stdin=subprocess.PIPE); "
-                  "Path(sys.argv[3]).write_text(str(child.pid)); "
+                  "publication=Path(sys.argv[3]); temporary=publication.with_suffix('.tmp'); "
+                  "temporary.write_text(str(child.pid)); temporary.replace(publication); "
                   "trigger=Path(sys.argv[2]); "
                   "exec('while not trigger.exists(): time.sleep(.025)'); os._exit(0)")
         parent = subprocess.Popen([sys.executable, '-c', script, str(self.code / 'backend_launcher.py'), str(trigger), str(child_pid)],
             env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            self.wait_for(lambda: child_pid.exists() and self.ready.exists())
-            self.assertIsNone(parent.poll())
-            pid = int(child_pid.read_text())
-            self.assertEqual(int(self.ready.read_text()), pid)
+            pid = None
+            def child_identity_published():
+                nonlocal pid
+                self.assertIsNone(parent.poll(), "Fixture parent exited before publishing child identity")
+                try:
+                    published = child_pid.read_text()
+                except (FileNotFoundError, PermissionError):
+                    return False
+                # The parent renames only a fully written PID into this path.
+                self.assertTrue(published.isdecimal() and int(published) > 0)
+                pid = int(published)
+                return True
+            self.wait_for(child_identity_published)
             owned = OwnedFixtureProcess(pid)
+            # Capture the exact process before readiness can fail, so finally
+            # always waits/closes it even on timeout, permission errors or exit.
+            self.wait_for_ready(pid, lambda: parent.poll() is None and owned.is_alive())
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 request = pool.submit(lambda: urllib.request.urlopen(f'http://127.0.0.1:{self.port}/', timeout=8).read())
                 self.wait_for(lambda: (self.root / 'began').exists())
