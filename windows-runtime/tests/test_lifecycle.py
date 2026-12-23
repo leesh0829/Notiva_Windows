@@ -121,9 +121,24 @@ class LifecycleTests(unittest.TestCase):
         process = subprocess.Popen([sys.executable, str(self.code / 'backend_launcher.py')], env=self.env,
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: process.poll() is None and (process.stdin.close(), process.wait(timeout=10)))
-        self.wait_for(lambda: self.ready.exists() or process.poll() is not None)
+        observed_ready = None
+        def matching_live_pid():
+            nonlocal observed_ready
+            self.assertIsNone(process.poll(), "Owned backend exited before publishing readiness")
+            try:
+                marker = self.ready.read_text()
+            except (FileNotFoundError, PermissionError):
+                return False
+            # Creation/truncation precedes the write; existence or empty/partial
+            # contents do not establish readiness for this exact live child.
+            if marker != str(process.pid):
+                return False
+            self.assertIsNone(process.poll(), "Owned backend exited while publishing readiness")
+            observed_ready = marker
+            return True
+        self.wait_for(matching_live_pid)
         self.assertIsNone(process.poll())
-        self.assertEqual(self.ready.read_text(), str(process.pid))
+        self.assertEqual(observed_ready, str(process.pid))
         return process
 
     def test_eof_drains_active_write_without_nested_process_and_preserves_stable_data(self):
