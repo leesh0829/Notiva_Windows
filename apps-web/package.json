@@ -1,7 +1,7 @@
 {
   "name": "novita-apps-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000 --strictPort",
     "build": "tsc -b && vite build",
@@ -18,6 +18,8 @@
     "@capacitor/ios": "^8.2.0",
     "@radix-ui/react-slot": "^1.2.3",
     "@tauri-apps/api": "^2.10.1",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "jspdf": "^4.2.0",

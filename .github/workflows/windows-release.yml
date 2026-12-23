@@ -1,0 +1,43 @@
+name: Signed Windows app update
+on:
+  push:
+    branches: ['codex/windows-icons-updates']
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps-web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+        working-directory: apps-web
+      - name: Build signed Windows installer and updater metadata
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps-web
+          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          releaseName: 'Notiva Windows v__VERSION__'
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Notiva-Windows-signed
+          path: |
+            apps-web/src-tauri/target/release/bundle/nsis/*
+            apps-web/src-tauri/Cargo.lock

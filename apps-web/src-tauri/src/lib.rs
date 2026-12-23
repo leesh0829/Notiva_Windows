@@ -255,7 +255,10 @@ fn spawn_embedded_backend<M: Manager<R>, R: Runtime>(manager: &M) -> Result<(), 
 pub fn run() {
   let builder = tauri::Builder::default();
   #[cfg(target_os = "windows")]
-  let builder = builder.invoke_handler(tauri::generate_handler![sync_embedded_runtime_config]);
+  let builder = builder
+    .plugin(tauri_plugin_updater::Builder::new().build())
+    .plugin(tauri_plugin_process::init())
+    .invoke_handler(tauri::generate_handler![sync_embedded_runtime_config]);
 
   builder.setup(|app| {
       #[cfg(target_os = "windows")]
