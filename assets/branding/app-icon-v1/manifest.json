@@ -1,0 +1,49 @@
+{
+  "project": "Notiva",
+  "version": 1,
+  "generator": "OpenAI built-in imagegen",
+  "prompt": "Use case: logo-brand. Asset type: final production square app icon, one icon only. Style: beautifully crafted modern app icon, crisp bold illustrated shapes, subtle sculptural depth, restrained soft lighting, high contrast, clean silhouette readable at 32 pixels, polished indie software identity. Composition: square 1:1 canvas, fully opaque colored background filling the entire canvas edge to edge, center the main emblem inside the middle 72 percent, generous consistent safe margin, no outer frame, no presentation mockup. No lettering, no words, no watermark, no tiny details, no collage, no multiple icons. Project context: Notiva. Subject: a single elegant ivory folded note page whose center forms a bold flowing audio waveform, with a small warm gold spark at its top right, representing recording, speech transcription and intelligent meeting notes. Palette: deep sapphire blue background, ivory note, cyan waveform and small golden yellow accent.",
+  "scope": "Branding artwork only; no application configuration or runtime changes.",
+  "files": [
+    {
+      "file": "apple-touch-icon.png",
+      "sha256": "fd3e9b769f8b899017906a4c344c84f6d46a5e1bf34e1cfe0d0a1d78f0038948"
+    },
+    {
+      "file": "icon-16.png",
+      "sha256": "99ec2d69338d64fe5abd2cc5b8aafaad0e6e5f4a8f2f6135dd84f59dbf54e73f"
+    },
+    {
+      "file": "icon-192.png",
+      "sha256": "b6e7693ac658f3f4d8b55e4e7aeb27e4d733d5e6f5d173e3debc90663bff95e3"
+    },
+    {
+      "file": "icon-256.png",
+      "sha256": "268f3682c359a81cc878de6c4c4d03a43b97ed5551012d357600bd56cb29f5bb"
+    },
+    {
+      "file": "icon-32.png",
+      "sha256": "cfe9fc9306b28a10ce5bc5d02ca4afff45fa05548bf9a5abfc7e4bb80ef7b62c"
+    },
+    {
+      "file": "icon-512.png",
+      "sha256": "68f492ae9800cf651ad29eb5d0f73ef737e2800f7b0d81094f38bf00dcb65383"
+    },
+    {
+      "file": "icon-64.png",
+      "sha256": "4dab5f776a0446a30e1aee48bd53f9d45adb03c15f1e7dce0078faf989182d1a"
+    },
+    {
+      "file": "icon.ico",
+      "sha256": "63aaaafee6eb1320c2a6454a593fe1a292994d92d9711e94457708a224c90dff"
+    },
+    {
+      "file": "icon.png",
+      "sha256": "bc6606dd5a7d2b2003c9b6b5cb6e7509280dcd781089f22fbf262683e2c6c162"
+    },
+    {
+      "file": "source.png",
+      "sha256": "b2815bfcf3bae0ef666897362a56a486b765fd2e4ac0ee444e5c683fb999da8b"
+    }
+  ]
+}
