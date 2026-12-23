@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/branding/app-icon-v1/icon-256.png" alt="Notiva icon" width="128" height="128" />
+</p>
+
 # Notiva_Windows
 
 `Notiva_Windows`는 Windows 독립 실행용으로 분리한 워크스페이스입니다.
