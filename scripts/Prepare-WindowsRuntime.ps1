@@ -16,7 +16,7 @@ Expand-Archive $archive $bin -Force
 @('python312.zip', '.', '..\Lib\site-packages', 'import site') | Set-Content (Join-Path $bin 'python312._pth') -Encoding ascii
 & python -m pip install --disable-pip-version-check --target $packages -r (Join-Path $repoRoot 'backend/requirements.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Windows backend dependency packaging failed' }
-& (Join-Path $bin 'python.exe') -c 'import fastapi,sqlalchemy,pydantic_settings,uvicorn; print("portable-backend-deps-ok")'
+& (Join-Path $bin 'python.exe') -c 'import fastapi,sqlalchemy,pydantic_settings,uvicorn'
 if ($LASTEXITCODE -ne 0) { throw 'Portable Python verification failed' }
 # Only tracked source enters the installer. Never copy .env, DB, settings, caches or the local venv.
 $tracked = & git -C $repoRoot ls-files backend windows-runtime/backend_launcher.py windows-runtime/backend.runtime.json
